@@ -1,0 +1,63 @@
+services:
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: myapp-db
+    environment:
+      SA_PASSWORD: "${SA_PASSWORD}"
+      ACCEPT_EULA: "Y"
+    ports:
+      - "1433:1433"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+    networks:
+      - app-net
+    healthcheck:
+      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "${SA_PASSWORD}" -Q "SELECT 1" -No || exit 1
+      interval: 10s
+      retries: 10
+      start_period: 40s
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: DotnetDockerCompose.Api/Dockerfile
+      target: development
+    container_name: myapp-api
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - DOTNET_USE_POLLING_FILE_WATCHER=true
+      - ConnectionStrings__Default=Server=db,1433;Database=MyApp;User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=True
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./backend:/src
+      - ~/.nuget:/root/.nuget
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: myapp-frontend
+    environment:
+      - VITE_API_URL=http://localhost:5000
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - api
+    networks:
+      - app-net
+
+volumes:
+  sqlserver-data:
+
+networks:
+  app-net:
+    driver: bridge

@@ -1,0 +1,10 @@
+# Docker auto-merges this file with docker-compose.yml
+# Running `docker compose up -d db` starts only the database
+# Run the API from Visual Studio / Rider for full debug support
+services:
+  api:
+    profiles:
+      - donotstart
+  frontend:
+    profiles:
+      - donotstart

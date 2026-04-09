@@ -1,0 +1,46 @@
+# syntax=docker/dockerfile:1.7
+
+# ============================================================
+#  Stage 1: Build the Vite/React bundle
+# ============================================================
+FROM node:20-alpine AS build
+WORKDIR /app
+
+# Install deps first for better layer caching
+COPY package*.json ./
+RUN npm ci
+
+# Copy source and build
+COPY . .
+ENV NODE_ENV=production
+RUN npm run build
+
+# ============================================================
+#  Stage 2: Serve static assets via nginx (non-root)
+# ============================================================
+FROM nginx:1.27-alpine AS final
+
+# Install curl for healthcheck
+RUN apk add --no-cache curl
+
+# Custom nginx config (SPA fallback, gzip, caching, API proxy)
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+# Copy built static assets
+COPY --from=build /app/dist /usr/share/nginx/html
+
+# Run nginx as non-root. The official nginx:alpine image already ships an
+# `nginx` user; we just need to adjust perms on the directories it writes to.
+RUN chown -R nginx:nginx /usr/share/nginx/html \
+    && chown -R nginx:nginx /var/cache/nginx \
+    && chown -R nginx:nginx /var/log/nginx \
+    && touch /var/run/nginx.pid \
+    && chown nginx:nginx /var/run/nginx.pid
+
+USER nginx
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl --fail http://localhost:8080/ || exit 1
+
+CMD ["nginx", "-g", "daemon off;"]

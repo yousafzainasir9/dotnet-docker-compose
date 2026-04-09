@@ -1,0 +1,123 @@
+# Production compose file.
+#
+# Usage:
+#   cp .env.prod.example .env.prod
+#   # edit .env.prod and set strong secrets
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+#
+# Notes:
+#   - No source-code bind mounts (images are self-contained)
+#   - No SDK images at runtime (backend runs on aspnet:9.0-alpine)
+#   - Frontend is served by nginx serving a static Vite build
+#   - The db port is NOT published to the host by default
+#   - Restart policy is `unless-stopped`
+
+services:
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: myapp-db-prod
+    environment:
+      SA_PASSWORD: "${SA_PASSWORD:?SA_PASSWORD is required}"
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: "${MSSQL_PID:-Developer}"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+    networks:
+      - app-net
+    restart: unless-stopped
+    healthcheck:
+      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "${SA_PASSWORD}" -Q "SELECT 1" -No || exit 1
+      interval: 10s
+      retries: 10
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+    # NOTE: port 1433 is intentionally NOT published to the host in prod.
+    # Access the DB via `docker compose exec db ...` or an internal tool.
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: DotnetDockerCompose.Api/Dockerfile.prod
+    image: myapp-api:prod
+    container_name: myapp-api-prod
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Default: "Server=db,1433;Database=${DB_NAME:-MyApp};User Id=sa;Password=${SA_PASSWORD};TrustServerCertificate=True;Encrypt=True"
+      Cors__AllowedOrigins: "${CORS_ALLOWED_ORIGINS:-http://localhost}"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-net
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # API is only reachable through the frontend nginx proxy on the internal network.
+    # Uncomment to expose directly:
+    # ports:
+    #   - "5000:8080"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+    image: myapp-frontend:prod
+    container_name: myapp-frontend-prod
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - app-net
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-80}:8080"
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  sqlserver-data:
+    driver: local
+
+networks:
+  app-net:
+    driver: bridge

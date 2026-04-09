@@ -8,15 +8,18 @@ Follows the Development Plan. A minimal Users CRUD example wired end-to-end.
 
 ```
 dotnet-docker-compose/
-├── docker-compose.yml
-├── docker-compose.override.yml
-├── .env
+├── docker-compose.yml              # dev
+├── docker-compose.override.yml     # dev (DB-only for IDE mode)
+├── docker-compose.prod.yml         # prod
+├── .env                            # dev secrets
+├── .env.prod.example               # prod secrets template
 ├── .gitignore
 ├── backend/
 │   ├── DotnetDockerCompose.sln
 │   └── DotnetDockerCompose.Api/
 │       ├── DotnetDockerCompose.Api.csproj
-│       ├── Dockerfile
+│       ├── Dockerfile              # dev (dotnet watch)
+│       ├── Dockerfile.prod         # prod (non-root aspnet:alpine)
 │       ├── Program.cs
 │       ├── appsettings.json
 │       ├── appsettings.Development.json
@@ -25,7 +28,9 @@ dotnet-docker-compose/
 │       ├── Models/User.cs
 │       └── Migrations/
 └── frontend/
-    ├── Dockerfile
+    ├── Dockerfile                  # dev (vite dev server)
+    ├── Dockerfile.prod             # prod (nginx serving built assets)
+    ├── nginx.conf                  # prod nginx config (SPA + /api proxy)
     ├── package.json
     ├── vite.config.ts
     ├── tsconfig.json
@@ -99,14 +104,63 @@ docker compose exec api dotnet ef migrations add MigrationName --project DotnetD
 docker compose down
 ```
 
+## Mode C — Production (hardened images)
+
+Production uses separate files: `Dockerfile.prod` for each service and `docker-compose.prod.yml`. The key differences from dev:
+
+- Backend runs on `aspnet:9.0-alpine` (runtime only, no SDK), as a **non-root user**, with a read-only filesystem and `no-new-privileges`.
+- Frontend is built once with `npm run build` and served by **nginx** from static files. nginx proxies `/api/*` to the backend on the internal Docker network.
+- **No bind mounts** of source code — images are self-contained and reproducible.
+- **No hot reload, no dotnet watch, no Vite dev server.**
+- Swagger is **disabled** in `Production` (see `Program.cs`).
+- DB port `1433` is **not published** to the host; access via `docker compose exec db`.
+- Resource limits, restart policy `unless-stopped`, JSON log rotation, and proper healthchecks on all services.
+- CORS origins are read from `Cors:AllowedOrigins` (env var `Cors__AllowedOrigins`).
+
+```bash
+# 1. Create production env file from the example and set strong secrets
+cp .env.prod.example .env.prod
+# Edit .env.prod — especially SA_PASSWORD and CORS_ALLOWED_ORIGINS
+
+# 2. Build and start the production stack
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+
+# 3. Watch logs
+docker compose --env-file .env.prod -f docker-compose.prod.yml logs -f
+
+# 4. Check health
+curl http://localhost/                  # frontend (nginx)
+curl http://localhost/api/users         # API via nginx proxy
+docker compose --env-file .env.prod -f docker-compose.prod.yml ps
+
+# 5. Stop
+docker compose --env-file .env.prod -f docker-compose.prod.yml down
+
+# 6. Stop and wipe the database volume
+docker compose --env-file .env.prod -f docker-compose.prod.yml down -v
+```
+
+In production, the app is reached at `http://<host>:${FRONTEND_PORT}` (default `80`). The browser only talks to nginx; nginx internally forwards `/api/*` to the API container. The API container is not published to the host.
+
+> **Tip:** For a real deployment, terminate TLS in front of this stack (a reverse proxy like Caddy/Traefik, or a cloud load balancer), and run migrations as a separate one-shot job instead of on every API start.
+
 ## URLs
 
+### Development
 | Service  | URL                            |
 |----------|--------------------------------|
 | Frontend | http://localhost:5173          |
 | API      | http://localhost:5000          |
 | Swagger  | http://localhost:5000/swagger  |
 | SQL      | localhost,1433 (sa / password) |
+
+### Production
+| Service  | URL                            |
+|----------|--------------------------------|
+| Frontend | http://localhost/              |
+| API      | http://localhost/api/ (via nginx proxy) |
+| Health   | http://localhost/api/../health (internal) |
+| SQL      | internal only — `docker compose exec db` |
 
 ## API Endpoints
 
@@ -120,6 +174,7 @@ docker compose down
 
 ## Quick Reference
 
+### Dev
 | Command | What it does |
 |---|---|
 | `docker compose up -d db` | Start DB only (IDE mode) |
@@ -130,3 +185,12 @@ docker compose down
 | `docker compose exec api bash` | Shell into API container |
 | `dotnet ef migrations add <Name>` | Create new migration |
 | `dotnet ef database update` | Apply migrations manually |
+
+### Prod
+| Command | What it does |
+|---|---|
+| `docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build` | Build & start prod stack |
+| `docker compose --env-file .env.prod -f docker-compose.prod.yml logs -f` | Tail prod logs |
+| `docker compose --env-file .env.prod -f docker-compose.prod.yml ps` | Show prod status + health |
+| `docker compose --env-file .env.prod -f docker-compose.prod.yml down` | Stop prod, keep data |
+| `docker compose --env-file .env.prod -f docker-compose.prod.yml down -v` | Stop prod, wipe DB |
